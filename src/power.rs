@@ -131,18 +131,24 @@ fn chargers() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Plugged into USB/charger. Errs towards "plugged", since suspending while
-/// plugged in hangs MediaTek Kobos: only a discharging battery with no charger
-/// online counts as unplugged. (The Clara Colour's `bd71827_ac` reads 2, not
-/// 1, while plugged in.)
-pub fn is_plugged() -> bool {
-    if chargers().iter().any(|(_, online)| online != "0") {
-        return true;
+fn is_plugged_from(chargers: &[(String, String)], battery_status: Option<&str>) -> bool {
+    if !chargers.is_empty() {
+        return chargers.iter().any(|(_, online)| online != "0");
     }
-    match battery_dir().and_then(|d| read_trim(&d.join("status"))) {
+    match battery_status {
         Some(status) => status != "Discharging",
         None => true,
     }
+}
+
+/// Plugged into USB/charger. Readable charger readings are authoritative. With
+/// none, errs towards "plugged", since suspending while plugged in hangs MediaTek
+/// Kobos: only a discharging battery counts as unplugged. (The Clara Colour's
+/// `bd71827_ac` reads 2, not 1, while plugged in.)
+pub fn is_plugged() -> bool {
+    let chargers = chargers();
+    let status = battery_dir().and_then(|d| read_trim(&d.join("status")));
+    is_plugged_from(&chargers, status.as_deref())
 }
 
 /// USB device-controller states, e.g. ("musb-hdrc", "configured").
@@ -688,6 +694,22 @@ mod tests {
         // Nothing reported for the last suspend, or "(null)": unknown
         assert_eq!(wake_source(&log[..4]), None);
         assert_eq!(wake_source(&["PM: suspend entry", "wake up by (null), timeout = 2990"]), None);
+    }
+
+    #[test]
+    fn charger_snapshot_is_authoritative() {
+        let snapshot = |online: Option<&str>, status: Option<&str>| {
+            let chargers = online.map(|online| vec![("ac".to_string(), online.to_string())]).unwrap_or_default();
+            is_plugged_from(&chargers, status)
+        };
+
+        assert!(!snapshot(Some("0"), Some("Full")), "all-zero charger readings override Full");
+        assert!(!snapshot(Some("0"), Some("Not charging")), "all-zero charger readings override Not charging");
+        assert!(snapshot(Some("2"), Some("Discharging")), "Clara online=2 means plugged");
+        assert!(snapshot(Some("1"), Some("Discharging")));
+        assert!(snapshot(None, Some("Full")));
+        assert!(!snapshot(None, Some("Discharging")));
+        assert!(snapshot(None, None));
     }
 
     #[test]
